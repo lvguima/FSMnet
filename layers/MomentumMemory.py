@@ -248,6 +248,35 @@ class AttentionMemoryCell(nn.Module):
             for name in self.velocities:
                 self.velocities[name].zero_()
     
+    def compute_orthogonal_loss(self):
+        """
+        v6.0: 计算 Memory Keys 的正交性损失
+        
+        通过最小化归一化后的 Keys 相似度矩阵与单位矩阵的差异，
+        强制不同的 Memory Slot 学习到不同的时序模式原型。
+        
+        公式:
+            Keys_norm = Normalize(M_key, dim=1)
+            Sim = Keys_norm @ Keys_norm^T
+            L_orth = ||Sim - I||_F^2
+        
+        Returns:
+            loss: 正交性损失（标量）
+        """
+        # 1. L2 归一化 Keys（每个 prototype 向量归一化到单位长度）
+        keys_norm = F.normalize(self.memory_keys, p=2, dim=1)  # [M, D]
+        
+        # 2. 计算余弦相似度矩阵
+        correlation = torch.matmul(keys_norm, keys_norm.t())  # [M, M]
+        
+        # 3. 目标是单位矩阵（对角线为 1，其余为 0）
+        identity = torch.eye(self.num_prototypes, device=keys_norm.device)
+        
+        # 4. 计算 Frobenius 范数平方（MSE Loss）
+        loss = F.mse_loss(correlation, identity)
+        
+        return loss
+    
     def get_statistics(self):
         """获取统计信息"""
         stats = {
@@ -260,6 +289,15 @@ class AttentionMemoryCell(nn.Module):
         # 计算 Memory 参数的范数
         stats['keys_norm'] = torch.norm(self.memory_keys).item()
         stats['values_norm'] = torch.norm(self.memory_values).item()
+        
+        # v6.0: 添加正交性统计
+        with torch.no_grad():
+            keys_norm = F.normalize(self.memory_keys, p=2, dim=1)
+            correlation = torch.matmul(keys_norm, keys_norm.t())
+            # 计算非对角线元素的平均值（越接近 0 越好）
+            mask = 1 - torch.eye(self.num_prototypes, device=correlation.device)
+            off_diagonal = (correlation * mask).abs().sum() / (self.num_prototypes * (self.num_prototypes - 1))
+            stats['keys_orthogonality'] = off_diagonal.item()
         
         return stats
     
@@ -401,6 +439,17 @@ class MomentumMemoryCell(nn.Module):
         loss = F.mse_loss(pred, target)
         
         return loss
+    
+    def compute_orthogonal_loss(self):
+        """
+        v6.0 FIX: MLP Adapter 不需要正交约束（没有 Keys）
+        
+        为了与 AttentionMemoryCell 接口兼容，返回零损失
+        
+        Returns:
+            loss: 零损失（标量）
+        """
+        return torch.tensor(0.0, device=self.alpha.device, requires_grad=False)
     
     def update_with_momentum(self, loss):
         """

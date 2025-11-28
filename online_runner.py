@@ -170,7 +170,7 @@ def parse_args():
                         help='weight for supervised loss (vs proxy loss)')
     
     # ========== 在线策略与对比实验参数 ==========
-    parser.add_argument('--online_strategy', type=str, default='proxy',
+    parser.add_argument('--online_strategy', type=str, default='proxy_delayed',
                         choices=['proxy', 'proxy_delayed', 'naive_ft', 'replay', 'refresh', 'static'],
                         help='online adaptation strategy')
     parser.add_argument('--baseline_strategies', type=str,
@@ -193,11 +193,11 @@ def parse_args():
     
     # ========== 训练参数 (用于离线预训练) ==========
     # DataLoader 线程数
-    parser.add_argument('--num_workers', type=int, default=10, help='data loader num workers')
+    parser.add_argument('--num_workers', type=int, default=0, help='data loader num workers')
     # 训练轮数
-    parser.add_argument('--train_epochs', type=int, default=2, help='train epochs')
+    parser.add_argument('--train_epochs', type=int, default=20, help='train epochs')
     # 训练 Batch Size
-    parser.add_argument('--batch_size', type=int, default=32, help='batch size')
+    parser.add_argument('--batch_size', type=int, default=64, help='batch size')
     # Early Stopping 耐心值
     parser.add_argument('--patience', type=int, default=5, help='early stopping patience')
     # 离线训练学习率

@@ -19,6 +19,7 @@ from utils.online_utils import (
     DelayedFeedbackBuffer,
     visualize_online_results,
     visualize_online_results_enhanced,
+    visualize_memory_keys_similarity,
     print_online_summary,
     save_online_results
 )
@@ -386,9 +387,47 @@ class Exp_Online_Forecast(Exp_Long_Term_Forecast):
             fig_path = os.path.join(save_dir, 'online_test_visualization.png')
             visualize_online_results(metrics, save_path=fig_path, show=False)
             
+            # v6.0: 可视化 Memory Keys 相似度矩阵
+            if hasattr(self.model, 'memory'):
+                memory_vis_path = os.path.join(save_dir, 'memory_keys_similarity.png')
+                sim_stats = visualize_memory_keys_similarity(
+                    self.model, 
+                    save_path=memory_vis_path, 
+                    show=False
+                )
+                if sim_stats:
+                    print(f"\n🔍 Memory Similarity Analysis:")
+                    print(f"  Orthogonality Score: {sim_stats['orthogonality_score']:.4f}")
+                    print(f"  Off-Diagonal Mean: {sim_stats['off_diagonal_mean']:.4f}")
+            
             print(f"\n✓ Results saved to {save_dir}")
         
-        # 9. 打印延迟反馈统计 (如果启用)
+        # 9. v6.0: 打印 Memory 统计信息
+        if hasattr(self.model, 'memory'):
+            mem_stats = self.model.get_memory_statistics()
+            print("\n🧠 Memory Statistics (v6.0):")
+            print(f"  Total Updates: {mem_stats.get('update_count', 0)}")
+            print(f"  Avg Proxy Loss: {mem_stats.get('avg_proxy_loss', 0.0):.6f}")
+            print(f"  Alpha (Gate): {mem_stats.get('alpha_clamped', 0.0):.4f}")
+            print(f"  Keys Norm: {mem_stats.get('keys_norm', 0.0):.4f}")
+            print(f"  Values Norm: {mem_stats.get('values_norm', 0.0):.4f}")
+            
+            # v6.0: 正交性统计
+            if 'keys_orthogonality' in mem_stats:
+                orth_val = mem_stats['keys_orthogonality']
+                print(f"  Keys Orthogonality: {orth_val:.6f} (closer to 0 is better)")
+                # 评估正交性质量
+                if orth_val < 0.1:
+                    quality = "✓ Excellent"
+                elif orth_val < 0.3:
+                    quality = "○ Good"
+                elif orth_val < 0.5:
+                    quality = "△ Fair"
+                else:
+                    quality = "✗ Poor (Mode Collapse Risk)"
+                print(f"  Orthogonality Quality: {quality}")
+        
+        # 10. 打印延迟反馈统计 (如果启用)
         if self.use_delayed_feedback and delayed_buffer is not None:
             buffer_stats = delayed_buffer.get_statistics()
             print("\n📦 Delayed Feedback Buffer Statistics:")

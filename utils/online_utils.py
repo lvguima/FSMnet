@@ -1141,3 +1141,93 @@ class DelayedFeedbackBuffer:
         self.last_update_step = 0
         self.total_supervised_updates = 0
         self.total_samples_used = 0
+
+
+def visualize_memory_keys_similarity(
+    model,
+    save_path: Optional[str] = None,
+    show: bool = True
+):
+    """
+    v6.0: 可视化 Memory Keys 的相似度矩阵热力图
+    
+    用于监控正交性约束是否生效，检测 Mode Collapse
+    
+    Args:
+        model: M-Stream 模型实例
+        save_path: 保存路径（可选）
+        show: 是否显示图像
+    """
+    if not hasattr(model, 'memory'):
+        print("⚠️  Model does not have a memory module.")
+        return
+    
+    memory = model.memory
+    if not hasattr(memory, 'memory_keys'):
+        print("⚠️  Memory module does not have memory_keys parameter.")
+        return
+    
+    # 计算归一化后的相似度矩阵
+    with torch.no_grad():
+        keys = memory.memory_keys  # [M, D]
+        keys_norm = torch.nn.functional.normalize(keys, p=2, dim=1)
+        similarity_matrix = torch.matmul(keys_norm, keys_norm.t())  # [M, M]
+        similarity_np = similarity_matrix.cpu().numpy()
+    
+    num_prototypes = similarity_np.shape[0]
+    
+    # 计算统计信息
+    # 对角线元素应该接近 1，非对角线应该接近 0
+    diag_mean = np.diag(similarity_np).mean()
+    off_diag_mask = ~np.eye(num_prototypes, dtype=bool)
+    off_diag_mean = np.abs(similarity_np[off_diag_mask]).mean()
+    off_diag_max = np.abs(similarity_np[off_diag_mask]).max()
+    
+    # 绘制热力图
+    fig, ax = plt.subplots(figsize=(10, 8))
+    
+    im = ax.imshow(similarity_np, cmap='RdBu_r', vmin=-1, vmax=1, aspect='auto')
+    
+    # 添加色条
+    cbar = plt.colorbar(im, ax=ax)
+    cbar.set_label('Cosine Similarity', fontsize=12)
+    
+    # 设置标题和标签
+    ax.set_title(
+        f'Memory Keys Similarity Matrix (v6.0)\n'
+        f'Diag: {diag_mean:.3f} | Off-Diag Mean: {off_diag_mean:.3f} | Off-Diag Max: {off_diag_max:.3f}',
+        fontsize=14, fontweight='bold'
+    )
+    ax.set_xlabel('Memory Prototype Index', fontsize=12)
+    ax.set_ylabel('Memory Prototype Index', fontsize=12)
+    
+    # 添加网格
+    ax.set_xticks(np.arange(0, num_prototypes, max(1, num_prototypes // 10)))
+    ax.set_yticks(np.arange(0, num_prototypes, max(1, num_prototypes // 10)))
+    ax.grid(False)
+    
+    # 添加文本注释（仅在原型数量较少时）
+    if num_prototypes <= 16:
+        for i in range(num_prototypes):
+            for j in range(num_prototypes):
+                text = ax.text(j, i, f'{similarity_np[i, j]:.2f}',
+                             ha="center", va="center", color="black", fontsize=8)
+    
+    plt.tight_layout()
+    
+    if save_path:
+        plt.savefig(save_path, dpi=150, bbox_inches='tight')
+        print(f"✓ Memory similarity matrix saved to {save_path}")
+    
+    if show:
+        plt.show()
+    else:
+        plt.close()
+    
+    # 返回统计信息
+    return {
+        'diagonal_mean': float(diag_mean),
+        'off_diagonal_mean': float(off_diag_mean),
+        'off_diagonal_max': float(off_diag_max),
+        'orthogonality_score': 1.0 - float(off_diag_mean)  # 越接近 1 越好
+    }

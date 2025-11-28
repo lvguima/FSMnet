@@ -84,6 +84,20 @@ if __name__ == '__main__':
                         help='down sampling method, only support avg, max, conv')
     parser.add_argument('--seg_len', type=int, default=96,
                         help='the length of segmen-wise iteration of SegRNN')
+    
+    # M-Stream specific parameters
+    parser.add_argument('--memory_rank', type=int, default=32, 
+                        help='M-Stream: number of memory prototypes (dictionary size)')
+    parser.add_argument('--momentum_beta', type=float, default=0.9,
+                        help='M-Stream: momentum factor for TTT updates')
+    parser.add_argument('--lr_ttt', type=float, default=0.001,
+                        help='M-Stream: learning rate for test-time training')
+    
+    # v6.0: Orthogonal Memory Training
+    parser.add_argument('--lambda_proxy', type=float, default=0.1,
+                        help='v6.0: weight for proxy loss (masked patch prediction)')
+    parser.add_argument('--lambda_orth', type=float, default=0.05,
+                        help='v6.0: weight for orthogonal loss (prevent mode collapse)')
 
     # optimization
     parser.add_argument('--num_workers', type=int, default=10, help='data loader num workers')

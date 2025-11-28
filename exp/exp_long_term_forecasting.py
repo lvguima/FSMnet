@@ -56,9 +56,16 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 # encoder - decoder
                 if self.args.use_amp:
                     with torch.cuda.amp.autocast():
-                        outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+                        model_output = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
                 else:
-                    outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+                    model_output = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+                
+                # v6.0 FIX: Handle MStream returning (pred, enc_out) in offline mode
+                if isinstance(model_output, tuple):
+                    outputs = model_output[0]
+                else:
+                    outputs = model_output
+                    
                 f_dim = -1 if self.args.features == 'MS' else 0
                 outputs = outputs[:, -self.args.pred_len:, f_dim:]
                 batch_y = batch_y[:, -self.args.pred_len:, f_dim:].to(self.device)
@@ -96,6 +103,10 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         for epoch in range(self.args.train_epochs):
             iter_count = 0
             train_loss = []
+            # v6.0: Track auxiliary losses
+            train_loss_pred = []
+            train_loss_proxy = []
+            train_loss_orth = []
 
             self.model.train()
             epoch_time = time.time()
@@ -114,24 +125,89 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 # encoder - decoder
                 if self.args.use_amp:
                     with torch.cuda.amp.autocast():
-                        outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+                        model_output = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+                        
+                        # v6.0: Handle MStream model that returns (pred, enc_out)
+                        if isinstance(model_output, tuple) and len(model_output) == 2:
+                            outputs, enc_out = model_output
+                        else:
+                            outputs = model_output
+                            enc_out = None
 
                         f_dim = -1 if self.args.features == 'MS' else 0
                         outputs = outputs[:, -self.args.pred_len:, f_dim:]
                         batch_y = batch_y[:, -self.args.pred_len:, f_dim:].to(self.device)
-                        loss = criterion(outputs, batch_y)
+                        
+                        # v6.0: Main prediction loss
+                        loss_pred = criterion(outputs, batch_y)
+                        
+                        # v6.0: Auxiliary losses (only for MStream with Memory)
+                        loss_proxy = torch.tensor(0.0).to(self.device)
+                        loss_orth = torch.tensor(0.0).to(self.device)
+                        
+                        if enc_out is not None and hasattr(self.model, 'memory'):
+                            # Proxy Loss: 通过上下文预测 Masked Patch
+                            lambda_proxy = getattr(self.args, 'lambda_proxy', 0.0)
+                            if lambda_proxy > 0:
+                                loss_proxy = self.model.memory.compute_proxy_loss(enc_out)
+                            
+                            # Orthogonal Loss: 强制 Memory Keys 正交
+                            lambda_orth = getattr(self.args, 'lambda_orth', 0.0)
+                            if lambda_orth > 0:
+                                loss_orth = self.model.memory.compute_orthogonal_loss()
+                        
+                        # Total Loss
+                        loss = loss_pred + lambda_proxy * loss_proxy + lambda_orth * loss_orth
                         train_loss.append(loss.item())
+                        train_loss_pred.append(loss_pred.item())
+                        train_loss_proxy.append(loss_proxy.item())
+                        train_loss_orth.append(loss_orth.item())
                 else:
-                    outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+                    model_output = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+                    
+                    # v6.0: Handle MStream model that returns (pred, enc_out)
+                    if isinstance(model_output, tuple) and len(model_output) == 2:
+                        outputs, enc_out = model_output
+                    else:
+                        outputs = model_output
+                        enc_out = None
 
                     f_dim = -1 if self.args.features == 'MS' else 0
                     outputs = outputs[:, -self.args.pred_len:, f_dim:]
                     batch_y = batch_y[:, -self.args.pred_len:, f_dim:].to(self.device)
-                    loss = criterion(outputs, batch_y)
+                    
+                    # v6.0: Main prediction loss
+                    loss_pred = criterion(outputs, batch_y)
+                    
+                    # v6.0: Auxiliary losses (only for MStream with Memory)
+                    loss_proxy = torch.tensor(0.0).to(self.device)
+                    loss_orth = torch.tensor(0.0).to(self.device)
+                    
+                    if enc_out is not None and hasattr(self.model, 'memory'):
+                        # Proxy Loss: 通过上下文预测 Masked Patch
+                        lambda_proxy = getattr(self.args, 'lambda_proxy', 0.0)
+                        if lambda_proxy > 0:
+                            loss_proxy = self.model.memory.compute_proxy_loss(enc_out)
+                        
+                        # Orthogonal Loss: 强制 Memory Keys 正交
+                        lambda_orth = getattr(self.args, 'lambda_orth', 0.0)
+                        if lambda_orth > 0:
+                            loss_orth = self.model.memory.compute_orthogonal_loss()
+                    
+                    # Total Loss
+                    loss = loss_pred + lambda_proxy * loss_proxy + lambda_orth * loss_orth
                     train_loss.append(loss.item())
+                    train_loss_pred.append(loss_pred.item())
+                    train_loss_proxy.append(loss_proxy.item())
+                    train_loss_orth.append(loss_orth.item())
 
                 if (i + 1) % 100 == 0:
-                    print("\titers: {0}, epoch: {1} | loss: {2:.7f}".format(i + 1, epoch + 1, loss.item()))
+                    # v6.0: Display loss components
+                    if hasattr(self.model, 'memory'):
+                        print("\titers: {0}, epoch: {1} | total: {2:.7f} | pred: {3:.7f} | proxy: {4:.7f} | orth: {5:.7f}".format(
+                            i + 1, epoch + 1, loss.item(), loss_pred.item(), loss_proxy.item(), loss_orth.item()))
+                    else:
+                        print("\titers: {0}, epoch: {1} | loss: {2:.7f}".format(i + 1, epoch + 1, loss.item()))
                     speed = (time.time() - time_now) / iter_count
                     left_time = speed * ((self.args.train_epochs - epoch) * train_steps - i)
                     print('\tspeed: {:.4f}s/iter; left time: {:.4f}s'.format(speed, left_time))
@@ -151,8 +227,16 @@ class Exp_Long_Term_Forecast(Exp_Basic):
             vali_loss = self.vali(vali_data, vali_loader, criterion)
             test_loss = self.vali(test_data, test_loader, criterion)
 
-            print("Epoch: {0}, Steps: {1} | Train Loss: {2:.7f} Vali Loss: {3:.7f} Test Loss: {4:.7f}".format(
-                epoch + 1, train_steps, train_loss, vali_loss, test_loss))
+            # v6.0: Display detailed loss breakdown
+            if hasattr(self.model, 'memory') and len(train_loss_pred) > 0:
+                avg_loss_pred = np.average(train_loss_pred)
+                avg_loss_proxy = np.average(train_loss_proxy)
+                avg_loss_orth = np.average(train_loss_orth)
+                print("Epoch: {0}, Steps: {1} | Train Loss: {2:.7f} (Pred: {3:.7f}, Proxy: {4:.7f}, Orth: {5:.7f}) | Vali: {6:.7f} | Test: {7:.7f}".format(
+                    epoch + 1, train_steps, train_loss, avg_loss_pred, avg_loss_proxy, avg_loss_orth, vali_loss, test_loss))
+            else:
+                print("Epoch: {0}, Steps: {1} | Train Loss: {2:.7f} Vali Loss: {3:.7f} Test Loss: {4:.7f}".format(
+                    epoch + 1, train_steps, train_loss, vali_loss, test_loss))
             early_stopping(vali_loss, self.model, path)
             if early_stopping.early_stop:
                 print("Early stopping")
@@ -192,9 +276,15 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 # encoder - decoder
                 if self.args.use_amp:
                     with torch.cuda.amp.autocast():
-                        outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+                        model_output = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
                 else:
-                    outputs = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+                    model_output = self.model(batch_x, batch_x_mark, dec_inp, batch_y_mark)
+                
+                # v6.0 FIX: Handle MStream returning (pred, enc_out) in offline mode
+                if isinstance(model_output, tuple):
+                    outputs = model_output[0]  # Only take predictions for test
+                else:
+                    outputs = model_output
 
                 f_dim = -1 if self.args.features == 'MS' else 0
                 outputs = outputs[:, -self.args.pred_len:, :]

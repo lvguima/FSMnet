@@ -171,6 +171,7 @@ class Model(nn.Module):
                 mode='offline', mask=None):
         if self.task_name == 'long_term_forecast' or self.task_name == 'short_term_forecast':
             if mode == 'offline':
+                # v6.0: 离线模式返回 (pred, enc_out) 用于计算辅助 Loss
                 return self.forecast_offline(x_enc)
             else:
                 return self.forecast_online(x_enc)
@@ -224,7 +225,8 @@ class Model(nn.Module):
         # 8. Denormalize
         pred = self.denormalize(pred, means, stdev)
         
-        return pred
+        # v6.0: 返回 enc_out 用于计算 Proxy Loss
+        return pred, enc_out
     
     def forecast_online(self, x_enc):
         # 1. Normalization (No Grad)
@@ -237,8 +239,12 @@ class Model(nn.Module):
             # Memory Input Prep
             seasonal_input = seasonal_init.permute(0, 2, 1)
             patch_out, n_vars = self.patch_embedding(seasonal_input)
-            enc_out, _ = self.encoder(patch_out)
-            
+        
+        # v6.0 FIX: enc_out 需要保留梯度，以便 Memory 更新时能反向传播
+        # 只有 encoder 本身的参数被冻结，但 enc_out 作为 Memory 的输入需要梯度
+        enc_out, _ = self.encoder(patch_out)
+        
+        with torch.no_grad():
             # Pooling for Gate
             enc_out_pooled = enc_out.mean(dim=1)
             gate = self.dynamic_gate(enc_out_pooled)
