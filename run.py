@@ -7,25 +7,27 @@ from exp.exp_imputation import Exp_Imputation
 from exp.exp_short_term_forecasting import Exp_Short_Term_Forecast
 from exp.exp_anomaly_detection import Exp_Anomaly_Detection
 from exp.exp_classification import Exp_Classification
+# 导入在线实验
+from exp.exp_online_forecast import Exp_Online_Forecast
 from utils.print_args import print_args
 import random
 import numpy as np
 
-if __name__ == '__main__':
-    fix_seed = 2021
-    random.seed(fix_seed)
-    torch.manual_seed(fix_seed)
-    np.random.seed(fix_seed)
+def setup_seed(seed):
+    random.seed(seed)
+    torch.manual_seed(seed)
+    np.random.seed(seed)
 
+if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='TimesNet')
 
     # basic config
     parser.add_argument('--task_name', type=str, required=True, default='long_term_forecast',
-                        help='task name, options:[long_term_forecast, short_term_forecast, imputation, classification, anomaly_detection]')
+                        help='task name, options:[long_term_forecast, short_term_forecast, imputation, classification, anomaly_detection, online_forecast]')
     parser.add_argument('--is_training', type=int, required=True, default=1, help='status')
     parser.add_argument('--model_id', type=str, required=True, default='test', help='model id')
     parser.add_argument('--model', type=str, required=True, default='Autoformer',
-                        help='model name, options: [Autoformer, Transformer, TimesNet]')
+                        help='model name, options: [Autoformer, Transformer, TimesNet, MStream]')
 
     # data loader
     parser.add_argument('--data', type=str, required=True, default='ETTh1', help='dataset type')
@@ -37,6 +39,15 @@ if __name__ == '__main__':
     parser.add_argument('--freq', type=str, default='h',
                         help='freq for time features encoding, options:[s:secondly, t:minutely, h:hourly, d:daily, b:business days, w:weekly, m:monthly], you can also use more detailed freq like 15min or 3h')
     parser.add_argument('--checkpoints', type=str, default='./checkpoints/', help='location of model checkpoints')
+    
+    # [关键参数] 手动指定 checkpoint setting 文件夹名
+    parser.add_argument('--checkpoint_setting', type=str, default=None, 
+                        help='Manually specify the setting folder name to load checkpoints from')
+
+    # [关键参数] Online Mode 选择 (对应 online_runner.py 的 mode)
+    parser.add_argument('--mode', type=str, default='train_and_test', 
+                        choices=['train_and_test', 'test_only', 'compare', 'ablation', 'baseline'],
+                        help='Operation mode for online forecast: train_and_test, test_only, compare, ablation, baseline')
 
     # forecasting task
     parser.add_argument('--seq_len', type=int, default=96, help='input sequence length')
@@ -69,6 +80,7 @@ if __name__ == '__main__':
     parser.add_argument('--distil', action='store_false',
                         help='whether to use distilling in encoder, using this argument means not using distilling',
                         default=True)
+
     parser.add_argument('--dropout', type=float, default=0.1, help='dropout')
     parser.add_argument('--embed', type=str, default='timeF',
                         help='time features encoding, options:[timeF, fixed, learned]')
@@ -85,22 +97,42 @@ if __name__ == '__main__':
     parser.add_argument('--seg_len', type=int, default=96,
                         help='the length of segmen-wise iteration of SegRNN')
     
-    # M-Stream specific parameters
-    parser.add_argument('--memory_rank', type=int, default=32, 
-                        help='M-Stream: number of memory prototypes (dictionary size)')
-    parser.add_argument('--momentum_beta', type=float, default=0.9,
-                        help='M-Stream: momentum factor for TTT updates')
-    parser.add_argument('--lr_ttt', type=float, default=0.001,
-                        help='M-Stream: learning rate for test-time training')
+    # ================= M-Stream Specific Parameters =================
+    # Model Core
+    parser.add_argument('--memory_rank', type=int, default=32, help='M-Stream: number of memory prototypes')
+    parser.add_argument('--momentum_beta', type=float, default=0.9, help='M-Stream: momentum factor for TTT')
+    parser.add_argument('--lr_ttt', type=float, default=0.001, help='M-Stream: learning rate for TTT')
+    parser.add_argument('--lambda_proxy', type=float, default=0.1, help='v6.0: weight for proxy loss')
+    parser.add_argument('--lambda_orth', type=float, default=0.05, help='v6.0: weight for orthogonal loss')
     
-    # v6.0: Orthogonal Memory Training
-    parser.add_argument('--lambda_proxy', type=float, default=0.1,
-                        help='v6.0: weight for proxy loss (masked patch prediction)')
-    parser.add_argument('--lambda_orth', type=float, default=0.05,
-                        help='v6.0: weight for orthogonal loss (prevent mode collapse)')
+    # Online Strategy
+    parser.add_argument('--online_strategy', type=str, default='proxy', help='proxy/naive_ft/static/replay/refresh')
+    parser.add_argument('--use_surprise_gate', action='store_true', help='Use surprise gate for online update')
+    parser.add_argument('--surprise_thresh', type=float, default=3.0, help='Threshold for surprise gate')
+    parser.add_argument('--warmup_steps', type=int, default=50, help='Warmup steps for surprise gate')
+    parser.add_argument('--save_online_results', action='store_true', default=True, help='Save online metrics and plots')
+    
+    # Delayed Feedback Args
+    parser.add_argument('--use_delayed_feedback', action='store_true', help='Enable delayed supervised feedback')
+    parser.add_argument('--delayed_batch_size', type=int, default=8, help='Batch size for delayed update')
+    parser.add_argument('--delayed_max_wait_steps', type=int, default=20, help='Max wait steps for delayed feedback')
+    parser.add_argument('--delayed_weight_decay', type=float, default=0.05, help='Time decay for delayed samples')
+    parser.add_argument('--delayed_supervised_weight', type=float, default=0.7, help='Weight of supervised loss in delayed update')
+    parser.add_argument('--delayed_horizon', type=int, default=96, help='Delay horizon (usually pred_len)')
+    
+    # Other Strategies Args
+    parser.add_argument('--naive_ft_lr', type=float, default=1e-4, help='Learning rate for Naive Fine-tuning')
+    parser.add_argument('--replay_buffer_size', type=int, default=256, help='Replay buffer size')
+    parser.add_argument('--replay_sample_size', type=int, default=32, help='Replay sample size per step')
+    parser.add_argument('--refresh_interval', type=int, default=200, help='Interval for offline refresh')
+    parser.add_argument('--refresh_epochs', type=int, default=1, help='Epochs for refresh update')
+    parser.add_argument('--refresh_sample_limit', type=int, default=256, help='Max samples for refresh')
+    parser.add_argument('--baseline_strategies', type=str, nargs='+', default=['static', 'proxy'], 
+                        help='List of strategies to run in baseline mode')
+    # ================================================================
 
     # optimization
-    parser.add_argument('--num_workers', type=int, default=10, help='data loader num workers')
+    parser.add_argument('--num_workers', type=int, default=0, help='data loader num workers')
     parser.add_argument('--itr', type=int, default=1, help='experiments times')
     parser.add_argument('--train_epochs', type=int, default=10, help='train epochs')
     parser.add_argument('--batch_size', type=int, default=32, help='batch size of train input data')
@@ -114,7 +146,7 @@ if __name__ == '__main__':
     # GPU
     parser.add_argument('--use_gpu', type=bool, default=True, help='use gpu')
     parser.add_argument('--gpu', type=int, default=0, help='gpu')
-    parser.add_argument('--gpu_type', type=str, default='cuda', help='gpu type')  # cuda or mps
+    parser.add_argument('--gpu_type', type=str, default='cuda', help='gpu type')
     parser.add_argument('--use_multi_gpu', action='store_true', help='use multiple gpus', default=False)
     parser.add_argument('--devices', type=str, default='0,1,2,3', help='device ids of multile gpus')
 
@@ -171,6 +203,8 @@ if __name__ == '__main__':
     parser.add_argument('--pos', type=int, choices=[0, 1], default=1, help='Positional Embedding. Set pos to 0 or 1')
 
     args = parser.parse_args()
+    
+    # GPU Configuration
     if torch.cuda.is_available() and args.use_gpu:
         args.device = torch.device('cuda:{}'.format(args.gpu))
         print('Using GPU')
@@ -190,6 +224,7 @@ if __name__ == '__main__':
     print('Args in experiment:')
     print_args(args)
 
+    # Exp selection
     if args.task_name == 'long_term_forecast':
         Exp = Exp_Long_Term_Forecast
     elif args.task_name == 'short_term_forecast':
@@ -200,12 +235,16 @@ if __name__ == '__main__':
         Exp = Exp_Anomaly_Detection
     elif args.task_name == 'classification':
         Exp = Exp_Classification
+    elif args.task_name == 'online_forecast':
+        Exp = Exp_Online_Forecast
     else:
         Exp = Exp_Long_Term_Forecast
 
     if args.is_training:
         for ii in range(args.itr):
             # setting record of experiments
+            setup_seed(2021 + ii) # Reset seed for each iteration
+            
             exp = Exp(args)  # set experiments
             setting = '{}_{}_{}_{}_ft{}_sl{}_ll{}_pl{}_dm{}_nh{}_el{}_dl{}_df{}_expand{}_dc{}_fc{}_eb{}_dt{}_{}_{}'.format(
                 args.task_name,
@@ -229,15 +268,34 @@ if __name__ == '__main__':
                 args.des, ii)
 
             print('>>>>>>>start training : {}>>>>>>>>>>>>>>>>>>>>>>>>>>'.format(setting))
-            exp.train(setting)
-
-            print('>>>>>>>testing : {}<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<'.format(setting))
-            exp.test(setting)
+            
+            # [核心修改] 支持在线任务的不同模式
+            if args.task_name == 'online_forecast':
+                # 如果是 train_and_test 模式
+                if args.mode == 'train_and_test':
+                    # 1. 先离线预训练 (这里我们暂时调用 train, 实际上 online_forecast 的 train 继承自 long_term)
+                    # 为了方便，这里我们假设 task_name='long_term_forecast' 来训练 Backbone
+                    # 或者我们可以扩展 Exp_Online_Forecast 的 train 方法
+                    # 简单起见，这里复用 exp.train()，它继承自 Exp_Long_Term
+                    exp.train(setting)
+                    # 2. 再在线测试
+                    exp.online_test(setting, load_checkpoint=True)
+                else:
+                    # 其他模式不应该进入 is_training=1
+                    pass
+            else:
+                exp.train(setting)
+                print('>>>>>>>testing : {}<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<'.format(setting))
+                exp.test(setting)
+                
             if args.gpu_type == 'mps':
                 torch.backends.mps.empty_cache()
             elif args.gpu_type == 'cuda':
                 torch.cuda.empty_cache()
     else:
+        # is_training = 0 (Testing Phase)
+        setup_seed(2021)
+        
         exp = Exp(args)  # set experiments
         ii = 0
         setting = '{}_{}_{}_{}_ft{}_sl{}_ll{}_pl{}_dm{}_nh{}_el{}_dl{}_df{}_expand{}_dc{}_fc{}_eb{}_dt{}_{}_{}'.format(
@@ -262,7 +320,23 @@ if __name__ == '__main__':
             args.des, ii)
 
         print('>>>>>>>testing : {}<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<'.format(setting))
-        exp.test(setting, test=1)
+        
+        # [核心修改] 处理在线任务的各种 Mode
+        if args.task_name == 'online_forecast':
+            if args.mode == 'test_only':
+                exp.online_test(setting, load_checkpoint=True)
+            elif args.mode == 'ablation':
+                exp.ablation_study(setting)
+            elif args.mode == 'compare':
+                exp.compare_static_vs_online(setting)
+            elif args.mode == 'baseline':
+                exp.run_baselines(setting)
+            else:
+                # 默认行为
+                exp.online_test(setting, load_checkpoint=True)
+        else:
+            exp.test(setting, test=1)
+            
         if args.gpu_type == 'mps':
             torch.backends.mps.empty_cache()
         elif args.gpu_type == 'cuda':

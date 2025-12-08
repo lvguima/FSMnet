@@ -852,3 +852,162 @@ class UEAloader(Dataset):
 
     def __len__(self):
         return len(self.all_IDs)
+# 将此代码追加到 FSM/data_provider/data_loader.py 末尾
+
+class Dataset_ETT_minute_Online(Dataset_ETT_minute):
+    """
+    专门为了对齐 OnlineTSF 框架的 ETTm1 数据划分
+    Split: Train(0-4月), Val(4-5月), Test(5-20月)
+    """
+    def __init__(self, args, root_path, flag='train', size=None,
+                 features='S', data_path='ETTm1.csv',
+                 target='OT', scale=True, timeenc=0, freq='t', seasonal_patterns=None):
+        super().__init__(args, root_path, flag, size, features, data_path, target, scale, timeenc, freq, seasonal_patterns)
+
+    def __read_data__(self):
+        self.scaler = StandardScaler()
+        df_raw = pd.read_csv(os.path.join(self.root_path, self.data_path))
+
+        # === 核心修改：完全复制 OnlineTSF 的边界定义 ===
+        # 1 month = 30 * 24 * 4 = 2880 points
+        # Train: 0 ~ 4 months (0 ~ 11520)
+        # Val: 4 ~ 5 months (11520 ~ 14400)
+        # Test: 5 ~ 20 months (14400 ~ 57600)
+        
+        border1s = [0, 
+                    4 * 30 * 24 * 4 - self.seq_len, 
+                    5 * 30 * 24 * 4 - self.seq_len]
+        
+        border2s = [4 * 30 * 24 * 4, 
+                    5 * 30 * 24 * 4, 
+                    20 * 30 * 24 * 4]
+                    
+        border1 = border1s[self.set_type]
+        border2 = border2s[self.set_type]
+
+        if self.features == 'M' or self.features == 'MS':
+            cols_data = df_raw.columns[1:]
+            df_data = df_raw[cols_data]
+        elif self.features == 'S':
+            df_data = df_raw[[self.target]]
+
+        if self.scale:
+            train_data = df_data[border1s[0]:border2s[0]]
+            self.scaler.fit(train_data.values)
+            data = self.scaler.transform(df_data.values)
+        else:
+            data = df_data.values
+
+        df_stamp = df_raw[['date']][border1:border2]
+        df_stamp['date'] = pd.to_datetime(df_stamp.date)
+        if self.timeenc == 0:
+            df_stamp['month'] = df_stamp.date.apply(lambda row: row.month, 1)
+            df_stamp['day'] = df_stamp.date.apply(lambda row: row.day, 1)
+            df_stamp['weekday'] = df_stamp.date.apply(lambda row: row.weekday(), 1)
+            df_stamp['hour'] = df_stamp.date.apply(lambda row: row.hour, 1)
+            df_stamp['minute'] = df_stamp.date.apply(lambda row: row.minute, 1)
+            df_stamp['minute'] = df_stamp.minute.map(lambda x: x // 15)
+            data_stamp = df_stamp.drop(['date'], 1).values
+        elif self.timeenc == 1:
+            data_stamp = time_features(pd.to_datetime(df_stamp['date'].values), freq=self.freq)
+            data_stamp = data_stamp.transpose(1, 0)
+
+        self.data_x = data[border1:border2]
+        self.data_y = data[border1:border2]
+        self.data_stamp = data_stamp
+
+
+class Dataset_Custom_Online(Dataset_Custom):
+    """
+    在线学习版 Custom 数据集 (适用于 Weather 等)
+    
+    设计理念：
+    - 少量训练数据（20%）：模拟冷启动场景
+    - 超长测试集（75%）：考验长期持续适应能力
+    - 适合评估在线学习策略的有效性
+    
+    Split: Train(20%), Val(5%), Test(75%)
+    """
+    def __init__(self, args, root_path, flag='train', size=None,
+                 features='S', data_path='weather.csv',
+                 target='OT', scale=True, timeenc=0, freq='h', seasonal_patterns=None):
+        # 直接调用父类初始化，会自动调用子类重写的 __read_data__
+        super().__init__(args, root_path, flag, size, features, data_path, target, scale, timeenc, freq, seasonal_patterns)
+
+    def __read_data__(self):
+        """
+        重写数据加载逻辑，采用在线学习友好的数据划分
+        """
+        self.scaler = StandardScaler()
+        local_fp = os.path.join(self.root_path, self.data_path)
+        cfg_name = os.path.splitext(os.path.basename(self.data_path))[0]
+
+        # 加载数据文件
+        if os.path.exists(local_fp):
+            df_raw = pd.read_csv(local_fp)
+        else:
+            ds = load_dataset(HUGGINGFACE_REPO, name=cfg_name)
+            split_name = "train" if "train" in ds else list(ds.keys())[0]
+            df_raw = ds[split_name].to_pandas()
+
+        # 列重排序：['date', ...(other features), target]
+        cols = list(df_raw.columns)
+        cols.remove(self.target)
+        cols.remove('date')
+        df_raw = df_raw[['date'] + cols + [self.target]]
+        
+        # === 在线学习数据划分：20/5/75 ===
+        # Train: 20% (冷启动，数据有限)
+        # Val:   5%  (快速验证)
+        # Test:  75% (长期在线适应)
+        total_len = len(df_raw)
+        num_train = int(total_len * 0.20)
+        num_vali = int(total_len * 0.05)
+        num_test = total_len - num_train - num_vali
+        
+        border1s = [0, 
+                    num_train - self.seq_len, 
+                    num_train + num_vali - self.seq_len]
+        border2s = [num_train, 
+                    num_train + num_vali, 
+                    total_len]
+        
+        border1 = border1s[self.set_type]
+        border2 = border2s[self.set_type]
+
+        # 特征提取
+        if self.features == 'M' or self.features == 'MS':
+            cols_data = df_raw.columns[1:]
+            df_data = df_raw[cols_data]
+        elif self.features == 'S':
+            df_data = df_raw[[self.target]]
+
+        # 标准化：使用训练集统计量
+        if self.scale:
+            train_data = df_data[border1s[0]:border2s[0]]
+            self.scaler.fit(train_data.values)
+            data = self.scaler.transform(df_data.values)
+        else:
+            data = df_data.values
+
+        # 时间特征编码
+        df_stamp = df_raw[['date']][border1:border2]
+        df_stamp['date'] = pd.to_datetime(df_stamp.date)
+        if self.timeenc == 0:
+            df_stamp['month'] = df_stamp.date.apply(lambda row: row.month, 1)
+            df_stamp['day'] = df_stamp.date.apply(lambda row: row.day, 1)
+            df_stamp['weekday'] = df_stamp.date.apply(lambda row: row.weekday(), 1)
+            df_stamp['hour'] = df_stamp.date.apply(lambda row: row.hour, 1)
+            data_stamp = df_stamp.drop(['date'], 1).values
+        elif self.timeenc == 1:
+            data_stamp = time_features(pd.to_datetime(df_stamp['date'].values), freq=self.freq)
+            data_stamp = data_stamp.transpose(1, 0)
+
+        self.data_x = data[border1:border2]
+        self.data_y = data[border1:border2]
+        
+        # 训练集数据增强（如果启用）
+        if self.set_type == 0 and self.args.augmentation_ratio > 0:
+            self.data_x, self.data_y, augmentation_tags = run_augmentation_single(self.data_x, self.data_y, self.args)
+
+        self.data_stamp = data_stamp

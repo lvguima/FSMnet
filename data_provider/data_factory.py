@@ -1,5 +1,5 @@
 from data_provider.data_loader import Dataset_ETT_hour, Dataset_ETT_minute, Dataset_Custom, Dataset_M4, PSMSegLoader, \
-    MSLSegLoader, SMAPSegLoader, SMDSegLoader, SWATSegLoader, UEAloader
+    MSLSegLoader, SMAPSegLoader, SMDSegLoader, SWATSegLoader, UEAloader, Dataset_ETT_minute_Online, Dataset_Custom_Online
 from data_provider.uea import collate_fn
 from torch.utils.data import DataLoader
 
@@ -8,6 +8,11 @@ data_dict = {
     'ETTh2': Dataset_ETT_hour,
     'ETTm1': Dataset_ETT_minute,
     'ETTm2': Dataset_ETT_minute,
+    'ETTm1_Online': Dataset_ETT_minute_Online,
+    # 通用自定义数据集（本地 CSV，包含 date + 若干特征 + target 列）
+    # 例如 online_runner.py 默认使用的 weather.csv
+    'weather': Dataset_Custom,
+    'weather_Online': Dataset_Custom_Online,  # weather 数据集的在线学习版本（20/5/75 划分）
     'custom': Dataset_Custom,
     'm4': Dataset_M4,
     'PSM': PSMSegLoader,

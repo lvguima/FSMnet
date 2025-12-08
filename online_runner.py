@@ -75,11 +75,11 @@ def parse_args():
     
     # ========== 数据配置 ==========
     # 数据集名称 (如 ETTh1, ETTm1)
-    parser.add_argument('--data', type=str, default='ETTh1', help='dataset type')
+    parser.add_argument('--data', type=str, default='weather', help='dataset type')
     # 数据集根目录
     parser.add_argument('--root_path', type=str, default='./dataset/', help='root path of data')
     # 数据文件名称
-    parser.add_argument('--data_path', type=str, default='ETTh1.csv', help='data file')
+    parser.add_argument('--data_path', type=str, default='ETTm1.csv', help='data file')
     # 预测特征类型: M (多变量预测多变量), S (单变量预测单变量), MS (多变量预测单变量)
     parser.add_argument('--features', type=str, default='M',
                         help='forecasting task, options:[M, S, MS]')
@@ -93,7 +93,7 @@ def parse_args():
     
     # ========== 预测任务配置 ==========
     # 输入序列长度 (Look-back Window)
-    parser.add_argument('--seq_len', type=int, default=96, help='input sequence length')
+    parser.add_argument('--seq_len', type=int, default=512, help='input sequence length')
     # 标签长度 (Decoder Start Token)
     parser.add_argument('--label_len', type=int, default=48, help='start token length')
     # 预测序列长度 (Forecast Horizon)
@@ -107,7 +107,7 @@ def parse_args():
     # 输出特征维度
     parser.add_argument('--c_out', type=int, default=7, help='output size')
     # 模型隐藏层维度 (d_model)
-    parser.add_argument('--d_model', type=int, default=128, help='dimension of model')
+    parser.add_argument('--d_model', type=int, default=256, help='dimension of model')
     # Dropout 比率
     parser.add_argument('--dropout', type=float, default=0.1, help='dropout')
     # 时间特征编码方式
@@ -123,7 +123,7 @@ def parse_args():
     
     # Memory 参数 (M-Stream 核心)
     # Memory 容量 (Rank 或 Prototypes 数量) - 推荐: 32
-    parser.add_argument('--memory_rank', type=int, default=32, help='rank for low-rank memory or num prototypes')
+    parser.add_argument('--memory_rank', type=int, default=64, help='rank for low-rank memory or num prototypes')
     # Memory 类型: 'mlp' (v2.0 简单适配器) 或 'attention' (v4.0 键值对记忆)
     parser.add_argument('--memory_type', type=str, default='attention', 
                         choices=['mlp', 'attention'],
@@ -154,13 +154,13 @@ def parse_args():
     parser.add_argument('--use_delayed_feedback', type=int, default=1,
                         help='whether to use delayed feedback (supervised update)')
     # 延迟步数 (标签可用的最小间隔，默认等于 pred_len)
-    parser.add_argument('--delayed_horizon', type=int, default=None,
+    parser.add_argument('--delayed_horizon', type=int, default=8,
                         help='steps to wait before supervised labels become available')
     # 延迟反馈的 Batch Size (积累多少个样本更新一次) - 推荐: 8
     parser.add_argument('--delayed_batch_size', type=int, default=8,
                         help='batch size for delayed feedback update')
     # 强制更新的最大等待步数 (防止长时间不更新)
-    parser.add_argument('--delayed_max_wait_steps', type=int, default=20,
+    parser.add_argument('--delayed_max_wait_steps', type=int, default=5,
                         help='max wait steps before forced update')
     # 样本权重的时间衰减率 (越新的样本权重越大)
     parser.add_argument('--delayed_weight_decay', type=float, default=0.05,
@@ -168,6 +168,14 @@ def parse_args():
     # 监督损失的权重 (相对于 Proxy Loss) - 推荐: 0.7
     parser.add_argument('--delayed_supervised_weight', type=float, default=0.7,
                         help='weight for supervised loss (vs proxy loss)')
+    
+    # ========== v6.0: 辅助损失参数 ==========
+    # Proxy Loss 权重 (用于离线训练时强化记忆学习)
+    parser.add_argument('--lambda_proxy', type=float, default=0.0,
+                        help='v6.0: weight for proxy loss during offline training (masked patch prediction)')
+    # Orthogonal Loss 权重 (防止记忆键退化)
+    parser.add_argument('--lambda_orth', type=float, default=0.0,
+                        help='v6.0: weight for orthogonal loss during offline training (prevent mode collapse)')
     
     # ========== 在线策略与对比实验参数 ==========
     parser.add_argument('--online_strategy', type=str, default='proxy_delayed',
@@ -197,7 +205,7 @@ def parse_args():
     # 训练轮数
     parser.add_argument('--train_epochs', type=int, default=20, help='train epochs')
     # 训练 Batch Size
-    parser.add_argument('--batch_size', type=int, default=64, help='batch size')
+    parser.add_argument('--batch_size', type=int, default=32, help='batch size')
     # Early Stopping 耐心值
     parser.add_argument('--patience', type=int, default=5, help='early stopping patience')
     # 离线训练学习率

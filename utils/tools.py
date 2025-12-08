@@ -9,8 +9,33 @@ import math
 plt.switch_backend('agg')
 
 
-def adjust_learning_rate(optimizer, epoch, args):
-    # lr = args.learning_rate * (0.2 ** (epoch // 2))
+def adjust_learning_rate(optimizer, scheduler=None, epoch=None, args=None, printout=True):
+    """
+    调整学习率
+    
+    Args:
+        optimizer: 优化器
+        scheduler: 可选的学习率调度器 (用于兼容新的调用方式)
+        epoch: 当前 epoch
+        args: 参数配置
+        printout: 是否打印学习率更新信息
+    
+    Note:
+        - 对于 TST (OneCycleLR) 模式，学习率由 scheduler 自动管理，此函数不做任何操作
+        - 对于其他模式，使用传统的阶梯式或余弦衰减策略
+    """
+    # 兼容旧的调用方式：adjust_learning_rate(optimizer, epoch, args)
+    if scheduler is not None and not hasattr(scheduler, 'step'):
+        # 第二个参数实际上是 epoch (旧的调用方式)
+        args = epoch
+        epoch = scheduler
+        scheduler = None
+    
+    # 对于 TST (OneCycleLR) 模式，学习率由 scheduler 管理，不需要手动调整
+    if args.lradj == 'TST':
+        return
+    
+    # 传统的学习率调整策略
     if args.lradj == 'type1':
         lr_adjust = {epoch: args.learning_rate * (0.5 ** ((epoch - 1) // 1))}
     elif args.lradj == 'type2':
@@ -21,12 +46,16 @@ def adjust_learning_rate(optimizer, epoch, args):
     elif args.lradj == 'type3':
         lr_adjust = {epoch: args.learning_rate if epoch < 3 else args.learning_rate * (0.9 ** ((epoch - 3) // 1))}
     elif args.lradj == "cosine":
-        lr_adjust = {epoch: args.learning_rate /2 * (1 + math.cos(epoch / args.train_epochs * math.pi))}
+        lr_adjust = {epoch: args.learning_rate / 2 * (1 + math.cos(epoch / args.train_epochs * math.pi))}
+    else:
+        return
+    
     if epoch in lr_adjust.keys():
         lr = lr_adjust[epoch]
         for param_group in optimizer.param_groups:
             param_group['lr'] = lr
-        print('Updating learning rate to {}'.format(lr))
+        if printout:
+            print('Updating learning rate to {}'.format(lr))
 
 
 class EarlyStopping:

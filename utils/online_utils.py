@@ -137,6 +137,25 @@ class OnlineMetrics:
         mse = np.mean(self.mse_list)
         mae = np.mean(self.mae_list)
         rmse = np.sqrt(mse)
+
+        # 额外评估指标（基于全量预测）
+        rse = 0.0
+        r2 = 0.0
+        mape = 0.0
+        if len(self.predictions) > 0 and len(self.targets) > 0:
+            preds_all = np.concatenate(self.predictions, axis=0)
+            targets_all = np.concatenate(self.targets, axis=0)
+
+            residual = preds_all - targets_all
+            sse = np.sum(residual ** 2)
+            sst = np.sum((targets_all - np.mean(targets_all)) ** 2) + 1e-8  # 避免除零
+
+            rse = float(np.sqrt(sse) / np.sqrt(sst)) if sst > 0 else 0.0
+            r2 = float(1.0 - sse / sst) if sst > 0 else 0.0
+
+            # 与 utils/metrics.py 保持一致：MAPE = mean(|true - pred| / true)
+            denom = targets_all + 1e-6  # 避免除零，保留符号一致性
+            mape = float(np.mean(np.abs(residual / denom)))
         
         # 更新统计
         update_rate = np.mean(self.update_flags) if self.update_flags else 0.0
@@ -172,6 +191,9 @@ class OnlineMetrics:
             'mse': float(mse),
             'mae': float(mae),
             'rmse': float(rmse),
+            'rse': float(rse),
+            'r2': float(r2),
+            'mape': float(mape),
             
             # Proxy 更新统计
             'update_rate': float(update_rate),
@@ -488,6 +510,9 @@ def print_online_summary(metrics_dict: Dict[str, float]):
     print(f"  MSE:  {metrics_dict['mse']:.6f}")
     print(f"  MAE:  {metrics_dict['mae']:.6f}")
     print(f"  RMSE: {metrics_dict['rmse']:.6f}")
+    print(f"  RSE:  {metrics_dict['rse']:.6f}")
+    print(f"  R2:   {metrics_dict['r2']:.6f}")
+    print(f"  MAPE: {metrics_dict['mape']:.6f}")
     
     print("\n🔄 Update Statistics:")
     print(f"  Total Steps:    {metrics_dict['total_steps']}")
@@ -953,7 +978,7 @@ class DelayedFeedbackBuffer:
         self.total_supervised_updates = 0
         self.total_samples_used = 0
     
-    def add_sample(self, step: int, batch_x: torch.Tensor, enc_out: torch.Tensor):
+    def add_sample(self, step: int, batch_x: torch.Tensor, enc_out: Optional[torch.Tensor]):
         """
         添加样本到 Replay Buffer (等待标签)
         
@@ -964,7 +989,7 @@ class DelayedFeedbackBuffer:
         """
         sample = {
             'batch_x': batch_x.detach().clone(),
-            'enc_out': enc_out.detach().clone(),
+            'enc_out': enc_out.detach().clone() if enc_out is not None else None,
             'label': None,
             'available_step': step + self.pred_horizon
         }
@@ -1018,15 +1043,14 @@ class DelayedFeedbackBuffer:
             # 尺寸对齐（处理末尾批次）
             if len(batch_y) < len(batch_x):
                 new_batch_size = len(batch_y)
-                old_batch_size = len(batch_x)
-                C = batch_x.shape[2] if len(batch_x.shape) == 3 else 1
-                
-                if enc_out.shape[0] == old_batch_size * C:
-                    enc_out = enc_out[:new_batch_size * C]
-                elif enc_out.shape[0] == old_batch_size:
-                    enc_out = enc_out[:new_batch_size]
-                
                 batch_x = batch_x[:new_batch_size]
+                if enc_out is not None:
+                    old_batch_size = len(batch_x)
+                    C = batch_x.shape[2] if len(batch_x.shape) == 3 else 1
+                    if enc_out.shape[0] == old_batch_size * C:
+                        enc_out = enc_out[:new_batch_size * C]
+                    elif enc_out.shape[0] == old_batch_size:
+                        enc_out = enc_out[:new_batch_size]
             
             if len(batch_x) < len(batch_y):
                 batch_y = batch_y[:len(batch_x)]
